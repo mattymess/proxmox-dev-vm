@@ -1,0 +1,59 @@
+#cloud-config
+# ==============================================================================
+# cloud-init.yaml
+# Vendor-data template rendered by create-vm.sh. Executed on first boot.
+# Hardens SSH, configures the UFW firewall and runs the embedded provision.sh as
+# the non-root user. (Automatic security patches are on in Ubuntu's image.)
+#
+# The user account itself (name, SSH key, passwordless sudo) is created by
+# Proxmox's own cloud-init user-data from `qm --ciuser/--sshkeys`.
+# ==============================================================================
+
+ssh_pwauth: false
+disable_root: true
+
+# Installed before runcmd so Proxmox can report the VM's IP early on
+# (create-vm.sh waits for it and prints the ssh command).
+packages:
+  - qemu-guest-agent
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+
+  # needrestart restarts services after apt upgrades. Ubuntu exempts cloud-init's
+  # services, but not cloud-init-main, which runs all of cloud-init since 26.04.
+  # Restarting it would kill cloud-init mid-run, while runcmd (provision.sh) is
+  # upgrading packages, and `cloud-init status --wait` would return early.
+  - path: /etc/needrestart/conf.d/90-proxmox-dev-vm.conf
+    content: |
+      $nrconf{override_rc}{qr(^cloud-init-main\.service$)} = 0;
+
+  - path: /etc/motd
+    content: |
+      ================================================================
+       Provisioning in progress! Run 'cloud-init status --wait' to
+       monitor setup. Once complete, run 'dev-init' to configure.
+      ================================================================
+
+  # create-vm.sh replaces the next line with provision.sh, bin/* and share/*
+  # @@EMBEDDED_FILES@@
+
+runcmd:
+  - systemctl start qemu-guest-agent
+  - systemctl try-reload-or-restart ssh
+  - /opt/proxmox-dev-vm/bin/dev-firewall set "__ALLOWED_CIDRS__"
+  - >-
+    if su - __CI_USER__ -c /opt/proxmox-dev-vm/provision.sh;
+    then rm -f /etc/motd;
+    else printf '%s\n'
+    '================================================================'
+    ' Provisioning FAILED. See /var/log/cloud-init-output.log, fix,'
+    ' then re-run: /opt/proxmox-dev-vm/provision.sh'
+    '================================================================'
+    > /etc/motd;
+    fi

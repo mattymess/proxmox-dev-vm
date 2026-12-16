@@ -1,0 +1,10 @@
+# Default Starship prompt config for the dev VM. Empty, so Starship uses its
+# stock prompt, which draws icons from a Nerd Font: install one in the terminal
+# you connect from (fonts are never needed on the VM). Without a Nerd Font,
+# icons show as boxes: set DEV_VM_PROMPT=plain (see share/shell/zshrc) or run
+# `starship preset no-nerd-font -o ~/.config/starship.toml`.
+#
+# Used only while ~/.config/starship.toml does not exist: put your own config
+# there to replace this one. In a fork, change the default here.
+# See https://starship.rs/config/
+"$schema" = 'https://starship.rs/config-schema.json'

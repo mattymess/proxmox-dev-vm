@@ -1,0 +1,107 @@
+# Interactive zsh setup for the dev VM, sourced from ~/.zshrc by provision.sh.
+# Anything you put after that line in ~/.zshrc overrides these defaults.
+#
+# Two switches choose the look. Set them in ~/.zshenv, below the
+# proxmox-dev-vm block (~/.zshenv runs before ~/.zshrc):
+#   DEV_VM_PROMPT=starship   Starship prompt (default), or `plain` for a
+#                            built-in user@host path (branch) prompt
+#   DEV_VM_ZSH_PLUGINS=1     autosuggestions, syntax highlighting, zoxide (`z`)
+#                            and git aliases (default), or 0 for none
+: "${DEV_VM_PROMPT:=starship}" "${DEV_VM_ZSH_PLUGINS:=1}"
+
+# mise: put each project's tool versions (and mise.toml [env]) on PATH when you
+# `cd` into it, in place of the shims from env.sh.
+if (( $+commands[mise] )); then
+  eval "$(mise activate zsh)"
+fi
+
+# History
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=50000
+SAVEHIST=50000
+setopt extended_history share_history hist_ignore_all_dups hist_ignore_space hist_reduce_blanks
+
+# Completion (Ubuntu's global compinit is skipped in ~/.zshenv to avoid running it twice)
+autoload -Uz compinit && compinit
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+
+setopt auto_cd interactive_comments
+bindkey -e
+typeset -U path
+
+# fzf: Ctrl-R searches history, Ctrl-T picks files, Alt-C changes directory.
+# Only in a terminal: tools that run `zsh -i -c` would otherwise see errors.
+if [[ -t 0 ]] && (( $+commands[fzf] )); then
+  source <(fzf --zsh)
+fi
+
+# Prompt
+if [[ "$DEV_VM_PROMPT" == starship ]] && (( $+commands[starship] )); then
+  # The repo's default config, until you create ~/.config/starship.toml.
+  if [[ -z "$STARSHIP_CONFIG" && ! -f "$HOME/.config/starship.toml" ]]; then
+    export STARSHIP_CONFIG=/opt/proxmox-dev-vm/share/starship.toml
+  fi
+  eval "$(starship init zsh)"
+else
+  # user@host ~/path (branch) %, with the exit code when a command fails
+  autoload -Uz vcs_info
+  zstyle ':vcs_info:git:*' formats ' (%b)'
+  zstyle ':vcs_info:git:*' actionformats ' (%b|%a)'
+  precmd_functions+=(vcs_info)
+  setopt prompt_subst
+  PROMPT='%F{green}%n@%m%f %F{blue}%~%f%F{yellow}${vcs_info_msg_0_}%f %(?..%F{red}[%?]%f )%# '
+fi
+
+if [[ "$DEV_VM_ZSH_PLUGINS" == 1 ]]; then
+  # Common aliases from Oh My Zsh's git plugin (MIT), with its names and
+  # definitions. git_main_branch prints the repo's main branch (main, master...).
+  git_main_branch() {
+    command git rev-parse --git-dir &>/dev/null || return
+    local remote ref
+    for ref in refs/{heads,remotes/{origin,upstream}}/{main,trunk,mainline,default,stable,master}; do
+      if command git show-ref -q --verify $ref; then
+        echo ${ref:t}
+        return 0
+      fi
+    done
+    # Fall back to the default branch from the remote HEAD symbolic refs.
+    for remote in origin upstream; do
+      ref=$(command git rev-parse --abbrev-ref $remote/HEAD 2>/dev/null)
+      if [[ $ref == $remote/* ]]; then
+        echo ${ref#"$remote/"}; return 0
+      fi
+    done
+    # No main branch found: fall back to master, but report an error.
+    echo master
+    return 1
+  }
+  alias g='git'
+  alias ga='git add'
+  alias gb='git branch'
+  alias gc='git commit --verbose'
+  alias gco='git checkout'
+  alias gcm='git checkout $(git_main_branch)'
+  alias gd='git diff'
+  alias gl='git pull'
+  alias glg='git log --stat'
+  alias gp='git push'
+  alias gst='git status'
+
+  # zoxide: `z foo` jumps to the most used directory matching foo.
+  if (( $+commands[zoxide] )); then
+    eval "$(zoxide init zsh)"
+  fi
+
+  if [[ -r /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh ]]; then
+    source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+  fi
+  # Must be sourced after every other widget, so keep it last.
+  if [[ -r /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]]; then
+    source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+  fi
+fi
+
+if [[ -t 1 && ! -f "$HOME/.dev-init-done" ]]; then
+  print -P "\n👋 Welcome! Run %B%F{green}dev-init%f%b to configure Git, GitHub, Cloudflare SSL, Tailscale, and AI agents.\n"
+fi

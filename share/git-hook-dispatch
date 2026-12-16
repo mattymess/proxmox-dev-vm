@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# git-hook-dispatch
+# Installed as every hook name in the global core.hooksPath. A global hooksPath
+# makes git ignore each repo's own .git/hooks, which would silently disable
+# hooks installed by lefthook, pre-commit, simple-git-hooks, etc. This
+# dispatcher adds our extras and then hands off to the repo's own hook.
+#
+# Note: repos that set their own core.hooksPath (e.g. husky) bypass this file
+# entirely, so the .env worktree copy does not run there.
+# ==============================================================================
+set -u
+hook_name="$(basename "$0")"
+
+# post-checkout <prev-head> <new-head> <is-branch-checkout>
+# A null prev-head means a fresh checkout, e.g. `git worktree add`. Copy .env*
+# files from the main worktree so the new worktree runs out of the box.
+if [ "$hook_name" = "post-checkout" ] && [ "${3:-}" = "1" ] && [[ "${1:-}" =~ ^0+$ ]]; then
+  main_worktree="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+  current_worktree="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$main_worktree" ] && [ -n "$current_worktree" ] && [ "$main_worktree" != "$current_worktree" ]; then
+    for envfile in "$main_worktree"/.env*; do
+      [ -f "$envfile" ] || continue
+      target="$current_worktree/$(basename "$envfile")"
+      [ -e "$target" ] || cp -p "$envfile" "$target"
+    done
+  fi
+fi
+
+repo_hook="$(git rev-parse --git-common-dir)/hooks/$hook_name"
+if [ -x "$repo_hook" ]; then
+  exec "$repo_hook" "$@"
+fi
+exit 0

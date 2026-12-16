@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Restrict which source networks can reach SSH (22) and HTTPS (443).
+# Tailscale (tailscale0) is always allowed. Everything else inbound is denied.
+#
+#   dev-firewall show
+#   dev-firewall set 192.168.10.0/24,10.6.0.0/24
+set -euo pipefail
+
+# sudo resets the environment; carry SSH_CONNECTION through for the lockout check.
+if [ "$(id -u)" -ne 0 ]; then exec sudo SSH_CONNECTION="${SSH_CONNECTION:-}" "$0" "$@"; fi
+
+usage() { echo "Usage: dev-firewall {show | set <cidr>[,<cidr>...] [--force]}"; exit 1; }
+
+case "${1:-}" in
+  show)
+    ufw status verbose
+    ;;
+  set)
+    [ $# -ge 2 ] || usage
+    IFS=',' read -ra CIDRS <<< "$2"
+    FORCE="${3:-}"
+
+    # Validate CIDRs, and refuse to lock out the SSH session running this.
+    # Empty when not run over SSH (e.g. from cloud-init on first boot).
+    SSH_CONN="${SSH_CONNECTION:-}"
+    CLIENT_IP="${SSH_CONN%% *}"
+    python3 - "$CLIENT_IP" "${CIDRS[@]}" << 'PY' || { [ "$FORCE" = "--force" ] || exit 1; }
+import ipaddress, sys
+client, cidrs = sys.argv[1], sys.argv[2:]
+nets = []
+for c in cidrs:
+    try:
+        nets.append(ipaddress.ip_network(c.strip(), strict=False))
+    except ValueError:
+        sys.exit(f"Invalid CIDR: {c!r}")
+if client:
+    ip = ipaddress.ip_address(client)
+    tailscale = ipaddress.ip_network("100.64.0.0/10")
+    if not any(ip in n for n in nets) and ip not in tailscale:
+        sys.exit(f"Your current SSH client IP {client} is not in {', '.join(cidrs)}; "
+                 "this would lock you out. Add its subnet, or pass --force.")
+PY
+
+    ufw --force reset >/dev/null
+    ufw default deny incoming
+    ufw default allow outgoing
+    for cidr in "${CIDRS[@]}"; do
+      ufw allow from "${cidr// /}" to any port 22,443 proto tcp comment 'dev-vm ssh+https'
+    done
+    ufw allow in on tailscale0 to any port 22,443 proto tcp comment 'dev-vm tailscale'
+    ufw --force enable
+    # `ufw reset` leaves timestamped backup files behind; drop them.
+    rm -f /etc/ufw/*.rules.[0-9]* 2>/dev/null || true
+    ufw status numbered
+    ;;
+  *)
+    usage
+    ;;
+esac

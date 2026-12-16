@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Per-project helper: make AGENTS.md the single source of truth and symlink
+# CLAUDE.md and GEMINI.md to it. Never overwrites a file with different content.
+set -euo pipefail
+
+if [ ! -f AGENTS.md ]; then
+  if [ -f CLAUDE.md ] && [ ! -L CLAUDE.md ]; then
+    mv CLAUDE.md AGENTS.md
+    echo "Moved existing CLAUDE.md -> AGENTS.md"
+  elif [ -f GEMINI.md ] && [ ! -L GEMINI.md ]; then
+    mv GEMINI.md AGENTS.md
+    echo "Moved existing GEMINI.md -> AGENTS.md"
+  else
+    cat << 'TEMPLATE' > AGENTS.md
+# Project Agent Instructions
+
+## Overview
+- Describe project architecture, stack, and key conventions here.
+
+## Commands
+- Install: `bun install` (or `pnpm install`)
+- Dev: `bun run dev`
+- Test: `bun test`
+TEMPLATE
+    echo "Created starter AGENTS.md"
+  fi
+fi
+
+status=0
+for link in CLAUDE.md GEMINI.md; do
+  if [ -L "$link" ] || [ ! -e "$link" ]; then
+    ln -sfn AGENTS.md "$link"
+    echo "Linked $link -> AGENTS.md"
+  elif cmp -s "$link" AGENTS.md; then
+    ln -sfn AGENTS.md "$link"
+    echo "Replaced identical $link with a link to AGENTS.md"
+  else
+    echo "Skipped $link: it has content that differs from AGENTS.md." >&2
+    echo "  Merge anything you need into AGENTS.md, delete $link, then re-run dev-agent-sync." >&2
+    status=1
+  fi
+done
+exit "$status"

@@ -1,0 +1,10 @@
+# shellcheck shell=bash
+# Interactive bash setup, sourced from ~/.bashrc by provision.sh. zsh is the
+# login shell; this gives occasional `bash` sessions the same per-project tool
+# versions (no prompt, plugins or aliases).
+
+# mise: put each project's tool versions (and mise.toml [env]) on PATH when you
+# `cd` into it, in place of the shims from env.sh.
+if command -v mise >/dev/null 2>&1; then
+  eval "$(mise activate bash)"
+fi

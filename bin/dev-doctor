@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Quick health check for runtimes, firewall, SSL, global agent instructions, and logins.
+set -uo pipefail
+
+echo "=== Proxmox Dev VM Health Check ==="
+printf "mise:          %s\n" "$(mise --version 2>/dev/null || echo 'MISSING')"
+printf "Node.js:       %s\n" "$(node -v 2>/dev/null || echo 'MISSING')"
+printf "Bun:           %s\n" "$(bun -v 2>/dev/null || echo 'MISSING')"
+printf "Claude Code:   %s\n" "$(claude --version 2>/dev/null || echo 'MISSING')"
+printf "Codex CLI:     %s\n" "$(codex --version 2>/dev/null || echo 'MISSING')"
+printf "Gemini CLI:    %s\n" "$(gemini --version 2>/dev/null || echo 'MISSING')"
+printf "Git Identity:  %s <%s>\n" "$(git config --global user.name || echo 'UNSET')" "$(git config --global user.email || echo 'UNSET')"
+printf "GitHub CLI:    %s\n" "$(gh auth status >/dev/null 2>&1 && echo 'Authenticated' || echo 'Not logged in')"
+if [ -f "$HOME/.agents/AGENTS.md" ]; then
+  if [ -f "$HOME/.agents/.source_url" ]; then
+    printf "Global AGENTS: Linked (refreshes from URL on dev-update)\n"
+  else
+    printf "Global AGENTS: Linked (local manual file)\n"
+  fi
+else
+  printf "Global AGENTS: Not configured\n"
+fi
+printf "Tailscale:     %s\n" "$(tailscale ip -4 2>/dev/null || echo 'Disconnected')"
+if [ -f /etc/caddy/Caddyfile ]; then
+  printf "Caddy HTTPS:   %s (*.%s)\n" "$(systemctl is-active caddy 2>/dev/null)" \
+    "$(grep -E '^\*\.' /etc/caddy/Caddyfile | head -n1 | sed -E 's/^\*\.([^ {]+).*/\1/')"
+else
+  printf "Caddy HTTPS:   Not configured (run dev-init)\n"
+fi
+printf "UFW Firewall:  %s\n" "$(sudo ufw status | head -n1)"
+printf "Docker ports:  %s\n" "$(sudo jq -r '.ip // "ALL interfaces (bypasses UFW!)"' /etc/docker/daemon.json 2>/dev/null || echo 'ALL interfaces (bypasses UFW!)')"
+if [ -f /var/run/reboot-required ]; then
+  printf "Reboot:        REQUIRED (%s)\n" "$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\n' ' ')"
+else
+  printf "Reboot:        Not needed\n"
+fi

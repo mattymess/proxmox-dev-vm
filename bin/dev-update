@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Update OS packages (including mise and Tailscale), Caddy, the global mise
+# tools, Claude Code and a URL-imported global AGENTS.md. Runs only when you
+# invoke it; nothing updates on a schedule except Ubuntu's unattended security
+# patches.
+set -euo pipefail
+exec /opt/proxmox-dev-vm/provision.sh

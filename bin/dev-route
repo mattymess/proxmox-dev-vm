@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Add, list, or remove HTTPS reverse proxy routes: https://<sub>.<domain> -> localhost:<port>
+set -euo pipefail
+
+CADDYFILE=/etc/caddy/Caddyfile
+SITES_DIR=/etc/caddy/sites
+
+usage() { echo "Usage: dev-route {add <subdomain> <port> | rm <subdomain> | list}"; exit 1; }
+
+[ -f "$CADDYFILE" ] || { echo "Caddy is not configured yet. Run 'dev-init' first." >&2; exit 1; }
+DOMAIN=$(grep -E '^\*\.' "$CADDYFILE" | head -n1 | sed -E 's/^\*\.([^ {]+).*/\1/')
+
+validate_sub() {
+  # DNS label only: blocks path traversal and Caddyfile injection via the name.
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || { echo "Invalid subdomain '$1' (use lowercase letters, digits and dashes)." >&2; exit 1; }
+}
+
+reload_or_rollback() {
+  local file="$1" backup="$2"
+  if ! sudo systemctl reload caddy; then
+    echo "Caddy rejected the new config; rolling back." >&2
+    if [ -n "$backup" ]; then sudo mv "$backup" "$file"; else sudo rm -f "$file"; fi
+    sudo systemctl reload caddy || true
+    exit 1
+  fi
+  [ -z "$backup" ] || sudo rm -f "$backup"
+}
+
+case "${1:-}" in
+  add)
+    [ $# -eq 3 ] || usage
+    SUB="$2"; PORT="$3"
+    validate_sub "$SUB"
+    if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+      echo "Invalid port '$PORT'." >&2; exit 1
+    fi
+    FILE="$SITES_DIR/${SUB}.caddy"
+    BACKUP=""
+    if [ -f "$FILE" ]; then BACKUP="$FILE.bak"; sudo cp "$FILE" "$BACKUP"; fi
+    cat << SITE | sudo tee "$FILE" >/dev/null
+@${SUB} host ${SUB}.${DOMAIN}
+handle @${SUB} {
+	reverse_proxy localhost:${PORT}
+}
+SITE
+    reload_or_rollback "$FILE" "$BACKUP"
+    echo "Live at: https://${SUB}.${DOMAIN} -> localhost:${PORT}"
+    ;;
+  rm|remove)
+    [ $# -eq 2 ] || usage
+    SUB="$2"
+    validate_sub "$SUB"
+    sudo rm -f "$SITES_DIR/${SUB}.caddy"
+    sudo systemctl reload caddy
+    echo "Removed route: ${SUB}.${DOMAIN}"
+    ;;
+  list|ls)
+    shopt -s nullglob
+    files=("$SITES_DIR"/*.caddy)
+    if [ ${#files[@]} -eq 0 ]; then echo "No routes configured."; exit 0; fi
+    for f in "${files[@]}"; do
+      sub="$(basename "$f" .caddy)"
+      port="$(sed -nE 's/.*reverse_proxy localhost:([0-9]+).*/\1/p' "$f")"
+      echo "https://${sub}.${DOMAIN} -> localhost:${port}"
+    done
+    ;;
+  *)
+    usage
+    ;;
+esac
