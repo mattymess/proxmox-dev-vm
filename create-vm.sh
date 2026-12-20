@@ -20,7 +20,7 @@ BRIDGE="${BRIDGE:-vmbr0}"
 MEMORY="${MEMORY:-16384}"       # 16 GB RAM recommended for Node/Bun + Docker + AI CLIs
 CORES="${CORES:-6}"
 DISK_SIZE="${DISK_SIZE:-120G}"
-CI_USER="${CI_USER:-dev}"
+CI_USER="${CI_USER:-dev}"        # login user on the VM (Proxmox --ciuser, the cloud-init user)
 SSH_KEY_FILE="${SSH_KEY_FILE:-}"
 # Networking: DHCP by default (then add a DHCP reservation on your router).
 # For a static address set IP_CIDR, e.g. IP_CIDR=192.168.1.50/24. GATEWAY defaults
@@ -39,6 +39,48 @@ IMG_NAME="resolute-server-cloudimg-amd64.img"
 
 die() { echo "Error: $*" >&2; exit 1; }
 in_list() { local needle="$1" item; shift; for item in "$@"; do [ "$item" = "$needle" ] && return 0; done; return 1; }
+
+# pick_host_keys <out-file>: offer the public keys that can already log in to
+# this host as root (you probably SSH in from the computer you will use), and
+# write the chosen ones to <out-file>. Returns 1 when there are none or you
+# press Enter to paste a key instead. On Proxmox the file also holds the hosts'
+# own keys (for cluster SSH); this host's are left out, other nodes' are listed.
+pick_host_keys() {
+  local out="$1" keys=() own=() seen=() line blob fp choice i
+  local auth="${HOST_AUTHORIZED_KEYS:-/root/.ssh/authorized_keys}"
+  [ -r "$auth" ] || return 1
+  for line in /root/.ssh/id_*.pub; do
+    [ -r "$line" ] && own+=("$(awk '{print $2}' "$line")")
+  done
+  while IFS= read -r line; do
+    [[ "$line" =~ ^(ssh-|ecdsa-|sk-) ]] || continue   # skips comments and keys with options
+    blob="$(awk '{print $2}' <<< "$line")"
+    in_list "$blob" "${own[@]}" "${seen[@]}" && continue   # this host's own key, or a duplicate
+    ssh-keygen -l -f <(printf '%s\n' "$line") >/dev/null 2>&1 || continue
+    keys+=("$line"); seen+=("$blob")
+  done < "$auth"
+  [ ${#keys[@]} -gt 0 ] || return 1
+
+  echo "SSH keys that can already log in to this Proxmox host as root:"
+  for i in "${!keys[@]}"; do
+    fp="$(ssh-keygen -l -f <(printf '%s\n' "${keys[$i]}"))"
+    # "256 SHA256:... comment (ED25519)" -> "comment (ED25519) SHA256:..."
+    printf '  %d) %s\n' "$((i + 1))" "$(awk '{c=""; for (j = 3; j < NF; j++) c = c $j " "; print c $NF "  " $2}' <<< "$fp")"
+  done
+  while true; do
+    read -rp "Use which key(s) for the VM? (e.g. 1 or 1,2; Enter to paste a different key): " choice
+    [ -n "$choice" ] || return 1
+    : > "$out"
+    for i in ${choice//,/ }; do
+      if [[ "$i" =~ ^[0-9]+$ ]] && [ "$i" -ge 1 ] && [ "$i" -le ${#keys[@]} ]; then
+        printf '%s\n' "${keys[$((i - 1))]}" >> "$out"
+      else
+        echo "  '$i' is not one of the numbers above."; continue 2
+      fi
+    done
+    return 0
+  done
+}
 
 # --- Pre-flight Checks --------------------------------------------------------
 [ "$(id -u)" -eq 0 ] || die "Run as root on the Proxmox host."
@@ -73,6 +115,8 @@ KEY_PATH="$WORK_DIR/authorized_keys"
 if [ -n "$SSH_KEY_FILE" ]; then
   [ -f "$SSH_KEY_FILE" ] || die "SSH_KEY_FILE '$SSH_KEY_FILE' does not exist."
   cp "$SSH_KEY_FILE" "$KEY_PATH"
+elif [ -t 0 ] && pick_host_keys "$KEY_PATH"; then
+  : # chosen from the keys that can already log in to this host
 else
   [ -t 0 ] || die "No terminal to prompt for a key. Set SSH_KEY_FILE=/path/to/key.pub."
   echo "Paste the SSH public key you will use to log into the VM."
@@ -91,7 +135,8 @@ fi
 if ! grep -Eq '^(ssh-|ecdsa-|sk-)' "$KEY_PATH" || ! ssh-keygen -l -f "$KEY_PATH" >/dev/null 2>&1; then
   die "Not a valid SSH public key."
 fi
-echo "==> Using SSH key: $(ssh-keygen -l -f "$KEY_PATH" | head -n1)"
+echo "==> Using SSH key(s):"
+ssh-keygen -l -f "$KEY_PATH" | sed 's/^/    /'
 
 # --- Network: DHCP or static IP -----------------------------------------------
 if [ "$IP_CIDR" = "__prompt__" ]; then

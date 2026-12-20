@@ -1,9 +1,11 @@
 # proxmox-dev-vm
 
-Scripted, repeatable Ubuntu 26.04 LTS remote development VM for Proxmox VE, built for **Node.js**, **Bun**, **AI coding agents** (Claude Code, OpenAI Codex, Gemini CLI), **Orca / Herdr** SSH workflows, **Tailscale**, and **Caddy** wildcard HTTPS via a DNS challenge (Cloudflare by default, [other providers](#using-another-dns-provider) supported).
+One command on your Proxmox server creates a ready-to-code Ubuntu 26.04 LTS VM for **Node.js** and **Bun** development with **AI coding agents** (Claude Code, OpenAI Codex, Gemini CLI). You work on it over SSH from your laptop, at home or remotely through your VPN or **Tailscale**.
+
+It comes hardened (SSH keys only, firewall on), keeps per-project tool versions with mise, and can give each dev server an HTTPS URL on your own domain through **Caddy**.
 
 ## Features
-- **Nothing fetched from this repo at runtime:** `create-vm.sh` embeds `provision.sh` and all helpers into the VM's cloud-init data from your local checkout. What you read is exactly what runs.
+- **Nothing fetched from this repo at runtime:** `create-vm.sh` embeds `provision.sh` and all helpers into the VM's cloud-init data from the copy on the host (a release, or your clone). What you read is exactly what runs.
 - **Security hardened:** SSH keys only (no passwords, no root login), `ufw` allowing only SSH `22` and HTTPS `443` from networks you choose plus Tailscale, Docker published ports bound to `127.0.0.1`, `fail2ban`, and unattended OS security patches.
 - **No surprise updates:** apart from Ubuntu security patches, nothing updates on a schedule. Run `dev-update` when you want newer tools.
 - **Per-project tool versions:** [mise](https://mise.jdx.dev) gives each project the Node.js, Bun or other tool versions it pins, with current defaults everywhere else. See [Project tool versions](#project-tool-versions).
@@ -16,39 +18,96 @@ Scripted, repeatable Ubuntu 26.04 LTS remote development VM for Proxmox VE, buil
   - `dev-firewall` - show or change which networks can reach SSH/HTTPS
   - `dev-agent-sync` - per-project helper that symlinks `CLAUDE.md` and `GEMINI.md` to `AGENTS.md`
   - `dev-update` - updates OS packages, Caddy, the global mise tools, Claude Code, and a URL-imported `AGENTS.md`
-  - `dev-doctor` - health check for runtimes, firewall, SSL, Docker binding, pending reboots, and logins
+  - `dev-doctor` - health check for runtimes, logins, Tailscale, Caddy HTTPS, firewall, Docker binding, and pending reboots
 
-## Quick start (on the Proxmox host)
-Requires Proxmox VE 7.2 or newer. Clone this repository on the host and run as root:
+## Requirements
+- Proxmox VE 7.2 or newer on an x86_64 (amd64) host, with a root shell and internet access
+- An SSH key pair on the computer you will connect from
+- Optional: Tailscale, and a domain whose DNS is on Cloudflare (or [another supported provider](#using-another-dns-provider)) for HTTPS dev URLs
 
-    ./create-vm.sh
+## Quick start
+1. **On the Proxmox host, as root, run the installer:**
 
-It prompts for the SSH public key you will log in with. Find yours with `ls ~/.ssh/*.pub` on your own computer (usually `id_ed25519.pub` or `id_rsa.pub`; never the file without `.pub`). On a Mac, copy it with `pbcopy < ~/.ssh/id_ed25519.pub` and paste. No key yet? Create one with `ssh-keygen -t ed25519`.
+   ```sh
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/mattymess/proxmox-dev-vm/main/install.sh)"
+   ```
 
-The script downloads the Ubuntu cloud image (cached in `/var/cache/proxmox-dev-vm` and re-downloaded only when Ubuntu publishes a new build), verifies its SHA-256 checksum, creates the VM (set to start automatically when the host boots), and starts it.
+   It downloads the latest [release](https://github.com/mattymess/proxmox-dev-vm/releases) into a temporary folder and runs its `create-vm.sh`. To read the code first, or to pin a version, see [Installing from a clone](#installing-from-a-clone).
 
-### Optional overrides
-    VM_ID=110 VM_NAME=ubuntu-dev-box STORAGE=local-lvm BRIDGE=vmbr0 \
-    MEMORY=16384 CORES=6 DISK_SIZE=120G \
-    SSH_KEY_FILE=/path/to/laptop.pub \
-    ALLOWED_CIDRS=192.168.10.0/24,10.6.0.0/24 \
-    ./create-vm.sh
+2. **Answer two questions:**
+   - **SSH key:** it lists the keys that can already log in to the host as root (most likely the computer you are using now) and lets you pick one or more. To use a different key, press Enter and paste it: find yours with `ls ~/.ssh/*.pub` on your own computer (usually `id_ed25519.pub` or `id_rsa.pub`; never the file without `.pub`), and on a Mac copy it with `pbcopy < ~/.ssh/id_ed25519.pub`. No key yet? Create one with `ssh-keygen -t ed25519`.
+   - **Static IP:** optional; press Enter for DHCP (see [Networking](#networking)).
 
-For networking, the script asks for an optional static IP. Press Enter for DHCP (then add a DHCP reservation on your router), or type an address outside your router's DHCP range, e.g. `192.168.1.50/24`. The gateway defaults to the Proxmox host's gateway and DNS to the host's DNS servers. To skip the prompt, set `IP_CIDR` (or `IP_CIDR=dhcp`), plus optionally `GATEWAY` and `NAMESERVER="1.1.1.1 9.9.9.9"`. The script refuses an address that already answers on the network. When it finishes, it prints the VM's IP and the `ssh` command.
+   The script downloads and verifies the Ubuntu cloud image, creates the VM (set to start when the host boots), starts it, and prints how to connect:
 
-`STORAGE` is detected automatically when unset (it prefers `local-lvm`, then `local-zfs`, then any active storage that accepts VM disks). The script checks the storage and bridge before downloading anything.
+   ```text
+   ==================================================================
+    VM 'ubuntu-dev-box' (ID: 110) is booting!
+    Cloud-init is installing Node, Bun, Caddy, Tailscale & AI CLIs.
+    IP address: 192.168.1.50 (static)
+      ssh dev@192.168.1.50
+      cloud-init status --wait   # wait for provisioning to finish
+      dev-init                   # interactive setup
+   ==================================================================
+   ```
 
-## Post-boot setup (inside the VM)
-If you used DHCP, give the VM a DHCP reservation on your router so its LAN IP never changes. Then SSH in as `dev@<vm-ip>` (or add the [`~/.ssh/config` block](#1-ssh-port-forwarding) first and use `ssh dev-vm`), wait for provisioning with `cloud-init status --wait`, and run:
+3. **From your computer, SSH in and wait for provisioning to finish** (a few minutes on first boot):
 
-    dev-init
+   ```sh
+   ssh dev@192.168.1.50
+   cloud-init status --wait
+   ```
+
+4. **Run the setup wizard** for Git, GitHub, Tailscale, AI agent logins and, optionally, HTTPS with your domain and a narrower firewall:
+
+   ```sh
+   dev-init
+   ```
+
+Then clone your repos into `~/projects` and [open your dev servers](#accessing-dev-servers) from your laptop. If you used DHCP, give the VM a DHCP reservation on your router so its IP never changes.
+
+## Creating the VM: options
+Every setting has a default. Override any of them with environment variables in front of the installer (or `./create-vm.sh` in a clone), for example:
+
+```sh
+VM_ID=110 VM_NAME=ubuntu-dev-box STORAGE=local-lvm BRIDGE=vmbr0 \
+MEMORY=16384 CORES=6 DISK_SIZE=120G CI_USER=dev \
+SSH_KEY_FILE=/path/to/laptop.pub \
+ALLOWED_CIDRS=192.168.10.0/24,10.6.0.0/24 \
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/mattymess/proxmox-dev-vm/main/install.sh)"
+```
+
+- Defaults: `VM_ID` is the next free ID, `VM_NAME=ubuntu-dev-box`, `BRIDGE=vmbr0`, `MEMORY=16384` (MB), `CORES=6`, `DISK_SIZE=120G`, `CI_USER=dev` (the cloud-init login user, Proxmox `--ciuser`; `dev` in all examples below).
+- `SSH_KEY_FILE` skips the key question; the file may hold several keys.
+- `PDV_VERSION=v1.0.0` installs that release instead of the latest; `PDV_REPO=owner/repo` installs from a fork.
+- `ALLOWED_CIDRS` sets the [firewall](#firewall) (default: all private networks).
+- `STORAGE` is detected automatically when unset (it prefers `local-lvm`, then `local-zfs`, then any active storage that accepts VM disks). The script checks the storage and bridge before downloading anything.
+- The Ubuntu image is cached in `/var/cache/proxmox-dev-vm` and re-downloaded only when Ubuntu publishes a new build.
+- **Host change:** the VM's cloud-init data is stored as a snippet, so the script enables the `snippets` content type on the host's `local` storage (keeping its other content types).
+
+### Installing from a clone
+To review the code before running it, or to stay on a version you choose, clone the repo on the host instead (`apt install git` if it is missing):
+
+```sh
+git clone https://github.com/mattymess/proxmox-dev-vm.git
+cd proxmox-dev-vm
+git checkout v1.0.0   # optional: a specific release; omit for the latest code on main
+./create-vm.sh
+```
+
+Either way, the VM gets the scripts from the copy on the host; it downloads nothing from this repo itself.
+
+### Networking
+The script asks for an optional static IP. Press Enter for DHCP (then add a DHCP reservation on your router), or type an address outside your router's DHCP range, e.g. `192.168.1.50/24`. The gateway defaults to the Proxmox host's gateway and DNS to the host's DNS servers. To skip the prompt, set `IP_CIDR` (or `IP_CIDR=dhcp`), plus optionally `GATEWAY` and `NAMESERVER="1.1.1.1 9.9.9.9"`. The script refuses an address that already answers on the network.
 
 ## Firewall
 By default SSH and HTTPS accept connections from any private network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and from Tailscale. Every other inbound port is blocked.
 
 Narrow it to just the networks you connect from, either with `ALLOWED_CIDRS` at creation time, in `dev-init`, or any time later:
 
-    dev-firewall set 192.168.10.0/24,10.6.0.0/24
+```sh
+dev-firewall set 192.168.10.0/24,10.6.0.0/24
+```
 
 The VM does not need to live on your VPN subnet. The firewall only looks at the source address of each connection, so list your workstation VLAN plus your VPN's client subnet. To see the address the VM sees for you, run `echo $SSH_CONNECTION` while connected (the first field). `dev-firewall` refuses changes that would lock out your current SSH session.
 
@@ -64,7 +123,7 @@ Dev servers can keep listening on `localhost` (their default) for all three; no 
 ### 1. SSH port forwarding
 Add this to `~/.ssh/config` on your laptop, with the VM's IP or Tailscale name:
 
-```
+```ssh-config
 Host dev-vm
   HostName 192.168.x.x
   User dev
@@ -89,9 +148,11 @@ Then connect with `ssh dev-vm` (or from your editor or Orca using that host), st
 ### 2. Tailscale: share one app
 Tailscale can serve one app at a time at the VM's tailnet name, with a real HTTPS certificate and no port in the URL:
 
-    sudo tailscale serve --bg 5173      # https://<vm-name>.<tailnet>.ts.net -> localhost:5173
-    tailscale serve status
-    sudo tailscale serve --https=443 off
+```sh
+sudo tailscale serve --bg 5173      # https://<vm-name>.<tailnet>.ts.net -> localhost:5173
+tailscale serve status
+sudo tailscale serve --https=443 off
+```
 
 One-time setup: in the Tailscale admin console, enable **MagicDNS** and **HTTPS Certificates** under **DNS**. The first request after enabling can take a little while as the certificate is issued. The URL works from any device on your tailnet and nowhere else, and needs no firewall changes. To switch apps, run the command again with the other port.
 
@@ -111,9 +172,11 @@ Caddy obtains a single wildcard certificate through your DNS provider's API, so 
 
 Then add a route per app:
 
-    dev-route add app 5173      # https://app.dev.example.com -> localhost:5173
-    dev-route list
-    dev-route rm app
+```sh
+dev-route add app 5173      # https://app.dev.example.com -> localhost:5173
+dev-route list
+dev-route rm app
+```
 
 #### Using another DNS provider
 Caddy has plugins for many DNS providers, including Route 53, Google Cloud DNS, DigitalOcean, Porkbun, Namecheap and Hetzner (see [caddy-dns](https://github.com/caddy-dns)). The provider is set in one file, `share/caddy-dns.sh`. For example, for AWS Route 53:
@@ -157,8 +220,10 @@ zsh is the login shell, with history, completion and fzf key bindings (Ctrl-R hi
 
 For a bare shell, add either or both of these to `~/.zshenv`, below the proxmox-dev-vm block:
 
-    DEV_VM_PROMPT=plain     # built-in user@host path (branch) prompt instead of Starship
-    DEV_VM_ZSH_PLUGINS=0    # no autosuggestions, syntax highlighting, zoxide or git aliases
+```sh
+DEV_VM_PROMPT=plain     # built-in user@host path (branch) prompt instead of Starship
+DEV_VM_ZSH_PLUGINS=0    # no autosuggestions, syntax highlighting, zoxide or git aliases
+```
 
 Starship's stock prompt draws icons from a [Nerd Font](https://www.nerdfonts.com), so install one in the terminal you connect from (nothing is needed on the VM). It uses `share/starship.toml` until you create `~/.config/starship.toml` (for example `scp ~/.config/starship.toml dev-vm:~/.config/`).
 
@@ -167,7 +232,8 @@ Shell defaults live in `share/shell/` and are sourced from a small block at the 
 ## Updating
 - **Tools:** run `dev-update`. It re-runs the installed `/opt/proxmox-dev-vm/provision.sh`, which is idempotent. Claude Code's background auto-updater is disabled so it also only updates here. Update mise-managed tools with `dev-update` or `mise upgrade`, not their own self-updaters (such as `bun upgrade`).
 - **Kernel/OS security patches** install automatically but take effect only after a reboot. Ubuntu's login banner and `dev-doctor` show when one is pending; reboot when convenient with `sudo reboot`.
-- **These scripts:** get a newer copy of this repo onto the VM (for example `git clone` or `git pull`), review the changes, and run its `./provision.sh` once. It installs itself into `/opt/proxmox-dev-vm`.
+- **New VMs** get the latest release automatically from the installer.
+- **These scripts on an existing VM:** get a newer copy of this repo onto the VM (for example `git clone` or `git pull`), review the changes, and run its `./provision.sh` once. It installs itself into `/opt/proxmox-dev-vm`.
 
 ## Security notes
 - The `dev` user has passwordless `sudo` and is in the `docker` group, so anything running as `dev`, including AI agents, effectively has root on the VM. Consider putting the VM on its own network segment and blocking it from reaching the rest of your LAN (especially the Proxmox web UI).
@@ -175,6 +241,15 @@ Shell defaults live in `share/shell/` and are sourced from a small block at the 
 - Cloning a repo into `~/projects` trusts its mise config, so its `mise.toml` can run code when you `cd` into it. Clone repos you have not reviewed somewhere else.
 - If you import a global `AGENTS.md` from a URL, whoever controls that URL controls your agents' instructions on every `dev-update`.
 - Downloads are verified as far as upstream allows. The Ubuntu image is checked against Ubuntu's published SHA-256 list. Tailscale and mise install from their signed apt repos (mise's key comes via Debian's curated extrepo list). mise checks Node.js against Node's signed `SHASUMS256.txt`, Bun against Bun's published checksums, and Starship and zoxide against the checksums and signatures their aqua registry entries declare; npm packages (Codex, Gemini CLI, Corepack) get npm's Sigstore provenance check when the package publishes one. Caddy custom builds and Claude Code come from each project's official HTTPS endpoint (Caddy's build server publishes no checksums; Claude Code uses its official install script).
+
+## Limitations
+- One user and one VM per run; it is a personal dev box, not a shared or multi-tenant server.
+- x86_64 Proxmox hosts only (the Ubuntu image is the amd64 build), and Ubuntu 26.04 LTS only.
+- Without a domain, Tailscale shares one dev server at a time; Caddy subdomains need a domain on a DNS provider with a [Caddy plugin](#using-another-dns-provider).
+- The scripts do not update themselves; see [Updating](#updating).
+
+## Support
+Report bugs and ask questions in [GitHub issues](https://github.com/mattymess/proxmox-dev-vm/issues).
 
 ## License
 [MIT](LICENSE)
