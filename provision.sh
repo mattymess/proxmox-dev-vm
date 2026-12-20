@@ -112,19 +112,25 @@ if [ ! -f /swapfile ]; then
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
-# --- Caddy with Cloudflare DNS-01 Plugin --------------------------------------
-# Custom builds come from Caddy's official build server. It publishes no
-# checksums for custom builds, so we rely on HTTPS and sanity-check the binary.
-echo "==> [3/7] Installing/updating Caddy with Cloudflare DNS plugin ($CADDY_ARCH)..."
-CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=${CADDY_ARCH}&p=github.com%2Fcaddy-dns%2Fcloudflare"
+# --- Caddy with your DNS provider's plugin -------------------------------------
+# The provider is set in share/caddy-dns.sh (Cloudflare by default). Custom
+# builds come from Caddy's official build server. It publishes no checksums for
+# custom builds, so we rely on HTTPS and sanity-check the binary.
+# shellcheck source=share/caddy-dns.sh
+. "$INSTALL_DIR/share/caddy-dns.sh"
+CADDY_DNS_MODULE="dns.providers.${CADDY_DNS_PLUGIN##*/}"
+echo "==> [3/7] Installing/updating Caddy with the $DNS_PROVIDER_NAME DNS plugin ($CADDY_ARCH)..."
+CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=${CADDY_ARCH}&p=${CADDY_DNS_PLUGIN//\//%2F}"
 CADDY_TMP="$(mktemp)"
 if fetch "$CADDY_URL" -o "$CADDY_TMP" && chmod +x "$CADDY_TMP" \
-   && "$CADDY_TMP" list-modules 2>/dev/null | grep -x 'dns.providers.cloudflare' >/dev/null; then
+   && "$CADDY_TMP" list-modules 2>/dev/null | grep -xF "$CADDY_DNS_MODULE" >/dev/null; then
   NEW_VER="$("$CADDY_TMP" version)"
   OLD_VER="$(/usr/local/bin/caddy version 2>/dev/null || true)"
-  if [ "$NEW_VER" != "$OLD_VER" ]; then
+  # Also replace a binary built for another DNS provider (same version string).
+  if [ "$NEW_VER" != "$OLD_VER" ] \
+     || ! /usr/local/bin/caddy list-modules 2>/dev/null | grep -xF "$CADDY_DNS_MODULE" >/dev/null; then
     sudo install -m 0755 "$CADDY_TMP" /usr/local/bin/caddy
-    echo "    Caddy: ${OLD_VER:-none} -> $NEW_VER"
+    echo "    Caddy: ${OLD_VER:-none} -> $NEW_VER ($CADDY_DNS_MODULE)"
     CADDY_CHANGED=1
   fi
 elif [ -x /usr/local/bin/caddy ]; then
@@ -146,7 +152,7 @@ cat << 'SERVICE' | sudo tee /etc/systemd/system/caddy.service >/dev/null
 Description=Caddy Web Server
 After=network-online.target
 Wants=network-online.target
-# Written by `dev-init` once a domain and Cloudflare token are configured.
+# Written by `dev-init` once a domain and DNS provider credentials are configured.
 ConditionPathExists=/etc/caddy/Caddyfile
 
 [Service]
@@ -168,7 +174,12 @@ SERVICE
 sudo systemctl daemon-reload
 if [ -f /etc/caddy/Caddyfile ]; then
   sudo systemctl enable caddy
-  if [ "${CADDY_CHANGED:-0}" = 1 ]; then sudo systemctl restart caddy; fi
+  # A Caddyfile that no longer fits the binary (e.g. after changing the DNS
+  # provider) must not stop the rest of provisioning.
+  if [ "${CADDY_CHANGED:-0}" = 1 ] && ! sudo systemctl restart caddy; then
+    echo "Warning: Caddy failed to restart. If you changed the DNS provider, run dev-init;"
+    echo "         otherwise see: journalctl -u caddy -n 50"
+  fi
 fi
 
 # --- mise: Node.js, Bun, Corepack, npm agent CLIs, Starship & zoxide ----------

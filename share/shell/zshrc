@@ -103,5 +103,5 @@ if [[ "$DEV_VM_ZSH_PLUGINS" == 1 ]]; then
 fi
 
 if [[ -t 1 && ! -f "$HOME/.dev-init-done" ]]; then
-  print -P "\n👋 Welcome! Run %B%F{green}dev-init%f%b to configure Git, GitHub, Cloudflare SSL, Tailscale, and AI agents.\n"
+  print -P "\n👋 Welcome! Run %B%F{green}dev-init%f%b to configure Git, GitHub, HTTPS, Tailscale, and AI agents.\n"
 fi

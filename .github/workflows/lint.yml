@@ -13,7 +13,7 @@ jobs:
       - name: ShellCheck
         run: |
           shellcheck --version
-          shellcheck create-vm.sh provision.sh bin/* share/git-hook-dispatch share/shell/env.sh share/shell/bashrc
+          shellcheck create-vm.sh provision.sh bin/* share/git-hook-dispatch share/caddy-dns.sh share/shell/env.sh share/shell/bashrc
 
       - name: Install zsh & cloud-init
         run: |

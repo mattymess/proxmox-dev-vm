@@ -1,6 +1,6 @@
 # proxmox-dev-vm
 
-Scripted, repeatable Ubuntu 26.04 LTS remote development VM for Proxmox VE, built for **Node.js**, **Bun**, **AI coding agents** (Claude Code, OpenAI Codex, Gemini CLI), **Orca / Herdr** SSH workflows, **Tailscale**, and **Caddy** wildcard HTTPS via Cloudflare DNS-01.
+Scripted, repeatable Ubuntu 26.04 LTS remote development VM for Proxmox VE, built for **Node.js**, **Bun**, **AI coding agents** (Claude Code, OpenAI Codex, Gemini CLI), **Orca / Herdr** SSH workflows, **Tailscale**, and **Caddy** wildcard HTTPS via a DNS challenge (Cloudflare by default, [other providers](#using-another-dns-provider) supported).
 
 ## Features
 - **Nothing fetched from this repo at runtime:** `create-vm.sh` embeds `provision.sh` and all helpers into the VM's cloud-init data from your local checkout. What you read is exactly what runs.
@@ -11,7 +11,7 @@ Scripted, repeatable Ubuntu 26.04 LTS remote development VM for Proxmox VE, buil
 - **Orca, Herdr & agent ready:** the environment is set in `~/.zshenv` with mise shims on `PATH`, so non-interactive SSH sessions and AI agents get each project's tool versions too. A global Git hook copies `.env*` files into newly created worktrees, while still running each repo's own hooks.
 - **Reach dev servers your way:** SSH port forwarding (`http://localhost:5173`), `tailscale serve`, or Caddy HTTPS subdomains (`https://app.dev.example.com`) with no router ports opened. See [Accessing dev servers](#accessing-dev-servers).
 - **Built-in CLI helpers:**
-  - `dev-init` - interactive setup for Git, GitHub CLI, Cloudflare SSL, firewall, Tailscale, AI agent logins, and optional global `AGENTS.md` import
+  - `dev-init` - interactive setup for Git, GitHub CLI, Caddy HTTPS, firewall, Tailscale, AI agent logins, and optional global `AGENTS.md` import
   - `dev-route` - add, list, or remove HTTPS reverse proxy routes (`dev-route add app 3000`)
   - `dev-firewall` - show or change which networks can reach SSH/HTTPS
   - `dev-agent-sync` - per-project helper that symlinks `CLAUDE.md` and `GEMINI.md` to `AGENTS.md`
@@ -102,18 +102,31 @@ For several apps at once, add a domain: re-run `dev-init` and use `dev-route`. C
 Avoid `tailscale serve --https=<port>` with the same port number your app uses. On Linux, Tailscale then holds that port on its own address, and apps that listen on all interfaces (Next.js dev, Express's `app.listen(port)`) fail with `EADDRINUSE` on their next restart.
 
 ### 3. Caddy: HTTPS subdomains with your domain
-Caddy and the Cloudflare token are optional and set up by `dev-init`. Pick a dev domain such as `dev.example.com`, with its zone on Cloudflare, and point it at the VM in DNS. Use either record or both:
+Caddy is optional and set up by `dev-init`. Pick a dev domain such as `dev.example.com`, with its DNS on Cloudflare (or [another provider](#using-another-dns-provider)), and point it at the VM. Use either record or both:
 
 1. **Local / router DNS (e.g. Firewalla custom DNS), for your LAN and VPN:** point `*.dev.example.com` to the VM's reserved LAN IP (`192.168.x.x`). VPN clients only see this record if your VPN client config uses the router as its DNS server.
-2. **Cloudflare public DNS (proxy OFF / DNS-only), for Tailscale:** add a wildcard `A` record for `*.dev` pointing to the VM's Tailscale IP (`100.x.y.z`). This works anywhere you are on your tailnet. The address is only reachable from your tailnet, so publishing it is low risk.
+2. **Public DNS at your provider, for Tailscale** (on Cloudflare, set the proxy OFF / DNS-only): add a wildcard `A` record for `*.dev` pointing to the VM's Tailscale IP (`100.x.y.z`). This works anywhere you are on your tailnet. The address is only reachable from your tailnet, so publishing it is low risk.
 
-Caddy obtains a single wildcard certificate through the Cloudflare DNS API, so no ports need to be open to the internet. Create the Cloudflare API token with only **Zone > DNS > Edit** permission, scoped to that one zone.
+Caddy obtains a single wildcard certificate through your DNS provider's API, so no ports need to be open to the internet. For Cloudflare, `dev-init` asks for an API token with **Zone > Zone > Read** and **Zone > DNS > Edit** permissions, limited to that one zone.
 
 Then add a route per app:
 
     dev-route add app 5173      # https://app.dev.example.com -> localhost:5173
     dev-route list
     dev-route rm app
+
+#### Using another DNS provider
+Caddy has plugins for many DNS providers, including Route 53, Google Cloud DNS, DigitalOcean, Porkbun, Namecheap and Hetzner (see [caddy-dns](https://github.com/caddy-dns)). The provider is set in one file, `share/caddy-dns.sh`. For example, for AWS Route 53:
+
+```sh
+DNS_PROVIDER_NAME="AWS Route 53"
+CADDY_DNS_PLUGIN="github.com/caddy-dns/route53"
+CADDY_DNS_DIRECTIVE='dns route53'
+DNS_CREDENTIAL_VARS=(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_REGION)
+DNS_CREDENTIAL_HELP="Create an IAM user limited to your hosted zone (policy: github.com/caddy-dns/route53) and an access key for it."
+```
+
+The plugin's README lists its Caddyfile settings and the credentials it needs. In a fork, change the file before creating VMs. On an existing VM, run the changed copy's `./provision.sh` (it rebuilds Caddy with the new plugin), then `dev-init`.
 
 ### Vite and host names
 Vite rejects requests for host names other than `localhost` and IP addresses, so add your dev domain (and `.ts.net` if you use `tailscale serve`) to `vite.config.ts`. SSH forwarding needs nothing, since the browser uses `localhost`:

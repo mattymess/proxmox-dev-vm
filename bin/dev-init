@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Interactive setup wizard: Git, GitHub CLI, Caddy/Cloudflare SSL, firewall,
+# Interactive setup wizard: Git, GitHub CLI, Caddy HTTPS, firewall,
 # Tailscale, AI agent logins, and optional global AGENTS.md import.
 set -euo pipefail
+
+# DNS provider for Caddy's wildcard certificate (Cloudflare by default).
+# shellcheck source=share/caddy-dns.sh
+. /opt/proxmox-dev-vm/share/caddy-dns.sh
 
 ask_yes() { # ask_yes "Question" Y|N  -> returns 0 for yes
   local reply
@@ -59,12 +63,13 @@ if ask_yes "Authenticate with GitHub CLI (gh) now?" Y; then
   gh auth setup-git
 fi
 
-# 3. Domain & Cloudflare DNS-01 SSL
+# 3. Domain & Caddy wildcard HTTPS
 echo ""
 echo "HTTPS dev URLs (https://app.dev.example.com) need a domain whose DNS is on"
-echo "Cloudflare. No domain yet? Skip this; re-run dev-init later. Meanwhile, use"
-echo "SSH port forwarding or 'tailscale serve' (see README: 'Accessing dev servers')."
-if ask_yes "Configure Caddy wildcard domain & Cloudflare token now?" N; then
+echo "${DNS_PROVIDER_NAME} (set in /opt/proxmox-dev-vm/share/caddy-dns.sh). No domain yet?"
+echo "Skip this; re-run dev-init later. Meanwhile, use SSH port forwarding or"
+echo "'tailscale serve' (see README: 'Accessing dev servers')."
+if ask_yes "Configure Caddy wildcard domain & ${DNS_PROVIDER_NAME} credentials now?" N; then
   CURRENT_DOMAIN=""
   if [ -f /etc/caddy/Caddyfile ]; then
     CURRENT_DOMAIN=$(grep -E '^\*\.' /etc/caddy/Caddyfile | head -n1 | sed -E 's/^\*\.([^ {]+).*/\1/')
@@ -76,19 +81,27 @@ if ask_yes "Configure Caddy wildcard domain & Cloudflare token now?" N; then
   if [[ ! "$INPUT_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; then
     echo "Invalid domain '$INPUT_DOMAIN'; skipping Caddy setup." >&2
   else
-    echo "Create a Cloudflare API token with only Zone > DNS > Edit, for this one zone."
-    read -rsp "Cloudflare DNS API Token (hidden, Enter to keep current): " INPUT_CF_TOKEN
-    echo ""
-    if [ -n "$INPUT_CF_TOKEN" ]; then
-      (umask 077; printf 'CF_API_TOKEN=%s\n' "$INPUT_CF_TOKEN" | sudo tee /etc/caddy/caddy.env >/dev/null)
-      sudo chmod 600 /etc/caddy/caddy.env
-    elif ! sudo test -s /etc/caddy/caddy.env; then
-      echo "No Cloudflare token configured; Caddy cannot issue certificates without one." >&2
-    fi
+    # Ask for each credential; Enter keeps the value already in caddy.env.
+    echo "$DNS_CREDENTIAL_HELP"
+    CADDY_ENV=""
+    for var in "${DNS_CREDENTIAL_VARS[@]}"; do
+      read -rsp "${var} (hidden, Enter to keep current): " value
+      echo ""
+      if [ -z "$value" ]; then
+        value="$(sudo sed -n "s/^${var}=//p" /etc/caddy/caddy.env 2>/dev/null | tail -n1 || true)"
+      fi
+      if [ -z "$value" ]; then
+        echo "No ${var} set; Caddy cannot issue certificates without it." >&2
+      fi
+      CADDY_ENV+="${var}=${value}"$'\n'
+    done
+    (umask 077; printf '%s' "$CADDY_ENV" | sudo tee /etc/caddy/caddy.env >/dev/null)
+    sudo chmod 600 /etc/caddy/caddy.env
+    unset value CADDY_ENV
     cat << CADDY | sudo tee /etc/caddy/Caddyfile >/dev/null
 *.${INPUT_DOMAIN} {
 	tls {
-		dns cloudflare {env.CF_API_TOKEN}
+		${CADDY_DNS_DIRECTIVE}
 	}
 	import /etc/caddy/sites/*.caddy
 	# Unknown subdomains: close the connection instead of answering.
@@ -104,7 +117,9 @@ CADDY
       && ask_yes "'tailscale serve' is using port 443, which Caddy needs. Turn it off?" Y; then
       sudo tailscale serve --https=443 off
     fi
-    if sudo systemctl restart caddy; then
+    # Caddy can report "started" and then exit on a bad config or credential,
+    # so check it is still running a moment later.
+    if sudo systemctl restart caddy && sleep 3 && systemctl is-active --quiet caddy; then
       echo "Caddy restarted with wildcard SSL for *.${INPUT_DOMAIN}"
       echo "Add routes with: dev-route add <name> <port>"
     else
@@ -134,7 +149,7 @@ if ask_yes "Connect Tailscale now?" Y; then
   sudo tailscale up
   TS_IP=$(tailscale ip -4 2>/dev/null || echo "unknown")
   echo "Tailscale connected! Your Tailscale IPv4 is: ${TS_IP}"
-  echo "-> Optional: point your Cloudflare wildcard A record to ${TS_IP} (see README)"
+  echo "-> Optional: point your dev domain's wildcard A record to ${TS_IP} (see README)"
 fi
 
 # 6. AI Coding Agents
